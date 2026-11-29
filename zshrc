@@ -174,46 +174,77 @@ alias b="rm -rf build; scan-build --use-analyzer=$(which clang) cmake -Bbuild -D
 # The background is the cue for which account a session is on. Claude Code only
 # colours its own interface and leaves the terminal's background alone, so the
 # terminal is asked directly (OSC 11) and put back afterwards (OSC 111).
-claude() {
-    local dir account colour
-    local match="" match_account="" match_colour=""
+# Sets reply to the (account background) pinned for the current directory, or
+# leaves it empty when the directory is not listed.
+_claude_pin() {
+    local dir account colour match=""
     local here=${PWD:A}
 
-    if [[ -r ~/.claude_accounts ]]; then
-        while read -r dir account colour; do
-            [[ -z $dir || $dir = \#* || -z $account ]] && continue
-            # Both sides resolved, so reaching a pinned directory through a
-            # symlink does not slip past the pin.
-            dir=${dir/#\~/$HOME}
-            dir=${dir:A}
-            if [[ $here = $dir || $here = $dir/* ]] && (( ${#dir} > ${#match} )); then
-                match=$dir match_account=$account match_colour=$colour
-            fi
-        done < ~/.claude_accounts
-    fi
+    reply=()
+    [[ -r ~/.claude_accounts ]] || return 0
 
-    if [[ -z $match ]]; then
-        command claude "$@"
-        return
-    fi
+    while read -r dir account colour; do
+        [[ -z $dir || $dir = \#* || -z $account ]] && continue
+        # Both sides resolved, so reaching a pinned directory through a symlink
+        # does not slip past the pin.
+        dir=${dir/#\~/$HOME}
+        dir=${dir:A}
+        if [[ $here = $dir || $here = $dir/* ]] && (( ${#dir} > ${#match} )); then
+            match=$dir
+            reply=($account "$colour")
+        fi
+    done < ~/.claude_accounts
+}
+
+# _claude_as <account> <background> [arguments for claude]
+_claude_as() {
+    local account=$1 tint=$2
+    shift 2
 
     # Only to a terminal: `claude -p ... | something` must not have an escape
     # sequence written into what it pipes.
-    local tint=""
-    [[ -n $match_colour && -t 1 ]] && tint=$match_colour
+    [[ -t 1 ]] || tint=""
 
     [[ -n $tint ]] && printf '\e]11;%s\a' $tint
     {
-        if [[ $match_account = default ]]; then
+        if [[ $account = default ]]; then
             # A CLAUDE_CONFIG_DIR inherited from the environment would otherwise
-            # carry a pinned-to-default directory onto the other account.
+            # carry a session meant for the default login onto the other one.
             ( unset CLAUDE_CONFIG_DIR; command claude "$@" )
         else
-            CLAUDE_CONFIG_DIR=$HOME/.claude-$match_account command claude "$@"
+            CLAUDE_CONFIG_DIR=$HOME/.claude-$account command claude "$@"
         fi
     } always {
         [[ -n $tint ]] && printf '\e]111\a'
     }
+}
+
+claude() {
+    local -a reply
+    _claude_pin
+
+    if (( ${#reply} == 0 )); then
+        command claude "$@"
+        return
+    fi
+
+    _claude_as $reply[1] "$reply[2]" "$@"
+}
+
+# The work account by name, for directories that are not pinned to anything. It
+# refuses rather than overrides in a directory pinned elsewhere: the pin is the
+# guarantee, and an explicit command that could step around it would make it a
+# default instead.
+claude-work() {
+    local -a reply
+    _claude_pin
+
+    if (( ${#reply} > 0 )) && [[ $reply[1] != work ]]; then
+        print -u2 "claude-work: $PWD is pinned to the '$reply[1]' account in ~/.claude_accounts"
+        return 1
+    fi
+
+    _claude_as work "${reply[2]:-#2a1215}" "$@"
 }
 
 # Where to save history
