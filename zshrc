@@ -151,6 +151,71 @@ compinit
 
 alias b="rm -rf build; scan-build --use-analyzer=$(which clang) cmake -Bbuild -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=1; scan-build --use-analyzer=$(which clang) cmake --build build -j16"
 
+# Claude Code accounts
+#
+# Two subscriptions are logged in side by side, and some directories must only
+# ever be worked on under one of them. Claude Code cannot pin a project to an
+# account itself (a project's settings may not set CLAUDE_CONFIG_DIR, and a
+# SessionStart hook can warn but not refuse), so the choice is made here, by
+# shadowing the command: there is then no bare `claude` left to start on the
+# wrong account out of habit.
+#
+# ~/.claude_accounts maps directories to accounts, one per line:
+#
+#     <directory> <account> [<background>]
+#     ~/projects/acme work #2a1215
+#
+# It is machine local rather than part of the dotfiles because which directories
+# belong to whom differs per machine. The deepest matching directory wins.
+# Account `default` is the login in ~/.claude; any other name keeps its login in
+# ~/.claude-<account>. Outside every listed directory the command runs exactly
+# as it would without this function.
+#
+# The background is the cue for which account a session is on. Claude Code only
+# colours its own interface and leaves the terminal's background alone, so the
+# terminal is asked directly (OSC 11) and put back afterwards (OSC 111).
+claude() {
+    local dir account colour
+    local match="" match_account="" match_colour=""
+    local here=${PWD:A}
+
+    if [[ -r ~/.claude_accounts ]]; then
+        while read -r dir account colour; do
+            [[ -z $dir || $dir = \#* || -z $account ]] && continue
+            # Both sides resolved, so reaching a pinned directory through a
+            # symlink does not slip past the pin.
+            dir=${dir/#\~/$HOME}
+            dir=${dir:A}
+            if [[ $here = $dir || $here = $dir/* ]] && (( ${#dir} > ${#match} )); then
+                match=$dir match_account=$account match_colour=$colour
+            fi
+        done < ~/.claude_accounts
+    fi
+
+    if [[ -z $match ]]; then
+        command claude "$@"
+        return
+    fi
+
+    # Only to a terminal: `claude -p ... | something` must not have an escape
+    # sequence written into what it pipes.
+    local tint=""
+    [[ -n $match_colour && -t 1 ]] && tint=$match_colour
+
+    [[ -n $tint ]] && printf '\e]11;%s\a' $tint
+    {
+        if [[ $match_account = default ]]; then
+            # A CLAUDE_CONFIG_DIR inherited from the environment would otherwise
+            # carry a pinned-to-default directory onto the other account.
+            ( unset CLAUDE_CONFIG_DIR; command claude "$@" )
+        else
+            CLAUDE_CONFIG_DIR=$HOME/.claude-$match_account command claude "$@"
+        fi
+    } always {
+        [[ -n $tint ]] && printf '\e]111\a'
+    }
+}
+
 # Where to save history
 HISTFILE=~/.zsh_history
 HISTSIZE=10000
